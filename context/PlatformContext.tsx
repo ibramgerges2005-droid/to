@@ -79,6 +79,24 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [auth, setAuth] = useState<AuthSession | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
   const dataRef = useRef<PlatformData | null>(null)
+  const cloudEnabledRef = useRef(false)
+  const syncingRef = useRef(false)
+
+  const pushToCloud = useCallback(async (payload: PlatformData) => {
+    if (!cloudEnabledRef.current) return
+    syncingRef.current = true
+    try {
+      await fetch('/api/platform', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+    } catch {
+      // ignore network glitches; localStorage still holds the update
+    } finally {
+      syncingRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     let loaded: PlatformData | null = null
@@ -98,7 +116,38 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     const initial = loaded ?? createSeedData()
     dataRef.current = initial
     setDataState(initial)
-  }, [])
+
+    let active = true
+    const pullCloud = async () => {
+      if (syncingRef.current) return
+      try {
+        const res = await fetch('/api/platform', { cache: 'no-store' })
+        if (!res.ok) return
+        const json = (await res.json()) as { configured?: boolean; data?: unknown }
+        if (!active || !json.configured) return
+        cloudEnabledRef.current = true
+        if (json.data && isValidPlatformData(json.data)) {
+          const normalized = normalizeData(json.data)
+          dataRef.current = normalized
+          setDataState(normalized)
+        } else if (json.data === null && dataRef.current) {
+          void pushToCloud(dataRef.current)
+        }
+      } catch {
+        // fallback to localStorage silently
+      }
+    }
+
+    void pullCloud()
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void pullCloud()
+    }, 8000)
+
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [pushToCloud])
 
   useEffect(() => {
     if (!data) return
@@ -124,14 +173,18 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     setTimeout(() => setToasts((prev) => prev.filter((t) => t.id !== id)), 3800)
   }, [])
 
-  const setData = useCallback((updater: (prev: PlatformData) => PlatformData) => {
-    setDataState((prev) => {
-      if (!prev) return prev
-      const next = updater(prev)
-      dataRef.current = next
-      return next
-    })
-  }, [])
+  const setData = useCallback(
+    (updater: (prev: PlatformData) => PlatformData) => {
+      setDataState((prev) => {
+        if (!prev) return prev
+        const next = updater(prev)
+        dataRef.current = next
+        void pushToCloud(next)
+        return next
+      })
+    },
+    [pushToCloud],
+  )
 
   const login = useCallback(
     (role: Role, email: string, password: string): ActionResult => {
@@ -312,7 +365,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       if (!isValidPlatformData(raw)) return { ok: false, error: 'ملف النسخة الاحتياطية غير صالح' }
       const current = dataRef.current
       const currentRoot = current?.admins.find((a) => a.isRootAdmin)
-      // Never let a restored file replace or demote the root account
       const admins = raw.admins.filter((a) => !a.isRootAdmin).map((a) => ({ ...a, isRootAdmin: false }))
       const root = currentRoot ?? raw.admins.find((a) => a.isRootAdmin)!
       setData(() => normalizeData({ ...raw, version: DATA_VERSION, admins: [root, ...admins] }))
