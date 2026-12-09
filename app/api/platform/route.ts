@@ -4,8 +4,8 @@ const TABLE = 'platform_state'
 const ROW_ID = 'main'
 
 function getConfig() {
-  const url = process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim()
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim()
   if (!url || !key) return null
   return { url: url.replace(/\/+$/, ''), key }
 }
@@ -24,12 +24,13 @@ export async function GET() {
       cache: 'no-store',
     })
     if (!res.ok) {
-      return NextResponse.json({ configured: true, data: null, error: res.statusText }, { status: 200 })
+      const errText = await res.text()
+      return NextResponse.json({ configured: true, data: null, status: res.status, error: errText }, { status: 200 })
     }
     const rows = (await res.json()) as Array<{ data: unknown }>
     return NextResponse.json({ configured: true, data: rows[0]?.data ?? null })
-  } catch {
-    return NextResponse.json({ configured: true, data: null })
+  } catch (e) {
+    return NextResponse.json({ configured: true, data: null, error: String(e) })
   }
 }
 
@@ -54,8 +55,9 @@ export async function POST(req: Request) {
         updated_at: new Date().toISOString(),
       }),
     })
-    return NextResponse.json({ configured: true, ok: res.ok })
-  } catch {
-    return NextResponse.json({ configured: true, ok: false })
+    const errText = res.ok ? '' : await res.text()
+    return NextResponse.json({ configured: true, ok: res.ok, status: res.status, error: errText })
+  } catch (e) {
+    return NextResponse.json({ configured: true, ok: false, error: String(e) })
   }
 }
